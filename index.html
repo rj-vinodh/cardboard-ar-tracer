@@ -1,0 +1,1211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Cardboard AR Tracer &amp; Color Studio</title>
+  <meta name="description" content="Place any photo in world-locked AR using Three.js to trace and color directly onto cardboard without printing." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📦</text></svg>" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #141210;
+      --surface: rgba(24, 21, 18, 0.84);
+      --surface-solid: #1c1916;
+      --border: rgba(255, 245, 230, 0.14);
+      --text: #faf6f0;
+      --muted: #b5aba0;
+      --accent: #f59e0b;
+      --accent-hover: #fbbf24;
+      --accent-text: #181208;
+      --danger: #ef4444;
+      --success: #22c55e;
+      --radius: 14px;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-size: 14px;
+      user-select: none;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+    }
+
+    #camera-feed {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 0;
+      display: none;
+    }
+
+    /* WebXR DOM Overlay Root */
+    #ui-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: env(safe-area-inset-top, 12px) 12px env(safe-area-inset-bottom, 12px);
+    }
+
+    .pointer-auto {
+      pointer-events: auto;
+    }
+
+    /* Top Bar */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 6px;
+    }
+
+    .brand-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: 0.01em;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .status-dot.ar-active {
+      background: var(--success);
+      box-shadow: 0 0 8px var(--success);
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: transform 0.1s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn:active {
+      transform: scale(0.96);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: transparent;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn-locked {
+      background: rgba(34, 197, 94, 0.22);
+      border-color: rgba(34, 197, 94, 0.6);
+      color: #86efac;
+    }
+
+    .btn-icon {
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      border-radius: 50%;
+    }
+
+    /* Center Status Toast / Reticle Hint */
+    .center-hint {
+      align-self: center;
+      background: rgba(20, 18, 16, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      color: var(--text);
+      text-align: center;
+      max-width: 90vw;
+      transition: opacity 0.25s ease;
+    }
+
+    .center-hint.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Bottom Dock */
+    .bottom-dock {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 560px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .quick-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .quick-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .panel {
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: max-height 0.25s ease, opacity 0.2s ease, padding 0.2s ease;
+    }
+
+    .panel.collapsed {
+      display: none;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+      background: rgba(255, 255, 255, 0.05);
+      padding: 3px;
+      border-radius: 10px;
+    }
+
+    .tab-btn {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab-btn.active {
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text);
+    }
+
+    .tab-content {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .tab-content.active {
+      display: flex;
+    }
+
+    .control-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .control-label {
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 74px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .control-val {
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 12px;
+      min-width: 42px;
+      text-align: right;
+    }
+
+    input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      height: 5px;
+      cursor: pointer;
+    }
+
+    .chip-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--muted);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .chip.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: transparent;
+    }
+
+    /* Color Swatches */
+    .palette-grid {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .swatch {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      cursor: pointer;
+      position: relative;
+      transition: transform 0.12s ease;
+    }
+
+    .swatch:hover {
+      transform: scale(1.08);
+    }
+
+    .swatch.active {
+      border-color: #fff;
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+
+    .color-info {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .color-badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .upload-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    #file-input {
+      display: none;
+    }
+
+    .ar-banner {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.35;
+      background: rgba(255, 255, 255, 0.04);
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+  </style>
+</head>
+<body>
+  <video id="camera-feed" autoplay playsinline muted></video>
+  <div id="canvas-container"></div>
+
+  <div id="ui-overlay">
+    <!-- Top Bar -->
+    <div class="top-bar pointer-auto">
+      <div class="brand-pill">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="mode-label">3D Workbench</span>
+      </div>
+
+      <div class="top-actions">
+        <label class="btn upload-label" for="file-input" title="Upload your photo">
+          <span>📷 Photo</span>
+        </label>
+        <input id="file-input" type="file" accept="image/*" />
+
+        <button id="btn-ar" class="btn btn-primary" type="button">
+          Start AR
+        </button>
+      </div>
+    </div>
+
+    <!-- Center Hint -->
+    <div id="center-hint" class="center-hint">
+      Drag to orbit around the cardboard. Photo stays locked on the surface.
+    </div>
+
+    <!-- Bottom Controls -->
+    <div class="bottom-dock pointer-auto">
+      <div class="quick-bar">
+        <div class="quick-group">
+          <button id="btn-place" class="btn btn-primary" type="button" style="display:none;">
+            📍 Place Here
+          </button>
+          <button id="btn-lock" class="btn" type="button">
+            🔓 Unlocked
+          </button>
+          <button id="btn-camera-bg" class="btn" type="button" title="Toggle live camera background in non-XR mode">
+            🎥 Cam BG
+          </button>
+        </div>
+
+        <button id="btn-toggle-panel" class="btn" type="button">
+          ⚙️ Tools
+        </button>
+      </div>
+
+      <div id="tools-panel" class="panel">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="trace" type="button">Trace &amp; Opacity</button>
+          <button class="tab-btn" data-tab="transform" type="button">Size &amp; Align</button>
+          <button class="tab-btn" data-tab="colors" type="button">Color Guide</button>
+        </div>
+
+        <!-- Tab 1: Trace & Opacity -->
+        <div id="tab-trace" class="tab-content active">
+          <div class="control-row">
+            <span class="control-label">Opacity</span>
+            <input id="slider-opacity" type="range" min="10" max="100" value="75" />
+            <span id="val-opacity" class="control-val">75%</span>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Filter</span>
+            <div class="chip-row" style="flex:1;">
+              <button class="chip active" data-filter="original" type="button">Original</button>
+              <button class="chip" data-filter="outline-dark" type="button">Dark Lines</button>
+              <button class="chip" data-filter="outline-light" type="button">White Lines</button>
+              <button class="chip" data-filter="posterize" type="button">Color Zones</button>
+            </div>
+          </div>
+
+          <div id="edge-row" class="control-row" style="display:none;">
+            <span class="control-label">Line Detail</span>
+            <input id="slider-edge" type="range" min="15" max="120" value="45" />
+            <span id="val-edge" class="control-val">45</span>
+          </div>
+        </div>
+
+        <!-- Tab 2: Size & Align -->
+        <div id="tab-transform" class="tab-content">
+          <div class="control-row">
+            <span class="control-label">Width</span>
+            <input id="slider-scale" type="range" min="10" max="120" value="35" />
+            <span id="val-scale" class="control-val">35 cm</span>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Rotate</span>
+            <input id="slider-rotate" type="range" min="-180" max="180" value="0" />
+            <span id="val-rotate" class="control-val">0°</span>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Surface</span>
+            <div class="chip-row" style="flex:1;">
+              <button id="btn-flat" class="chip active" type="button">Flat (Table)</button>
+              <button id="btn-upright" class="chip" type="button">Upright (Wall)</button>
+              <button id="btn-flip" class="chip" type="button">↔ Flip</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Color Guide -->
+        <div id="tab-colors" class="tab-content">
+          <div class="color-info">
+            <span>Dominant Colors:</span>
+            <span id="selected-color-hex" class="color-badge">Tap a swatch</span>
+          </div>
+          <div id="palette-grid" class="palette-grid"></div>
+          <div id="ar-info-banner" class="ar-banner">
+            Tip: Use <b>Dark Lines</b> at 60% opacity to pencil-trace outlines onto cardboard, then switch back to <b>Original</b> or <b>Color Zones</b> to paint!
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from './vendor/OrbitControls.js';
+
+    // --- DOM Elements ---
+    const container = document.getElementById('canvas-container');
+    const videoEl = document.getElementById('camera-feed');
+    const uiOverlay = document.getElementById('ui-overlay');
+    const statusDot = document.getElementById('status-dot');
+    const modeLabel = document.getElementById('mode-label');
+    const centerHint = document.getElementById('center-hint');
+
+    const fileInput = document.getElementById('file-input');
+    const btnAr = document.getElementById('btn-ar');
+    const btnPlace = document.getElementById('btn-place');
+    const btnLock = document.getElementById('btn-lock');
+    const btnCameraBg = document.getElementById('btn-camera-bg');
+    const btnTogglePanel = document.getElementById('btn-toggle-panel');
+    const toolsPanel = document.getElementById('tools-panel');
+
+    const sliderOpacity = document.getElementById('slider-opacity');
+    const valOpacity = document.getElementById('val-opacity');
+    const sliderEdge = document.getElementById('slider-edge');
+    const valEdge = document.getElementById('val-edge');
+    const edgeRow = document.getElementById('edge-row');
+
+    const sliderScale = document.getElementById('slider-scale');
+    const valScale = document.getElementById('val-scale');
+    const sliderRotate = document.getElementById('slider-rotate');
+    const valRotate = document.getElementById('val-rotate');
+    const btnFlat = document.getElementById('btn-flat');
+    const btnUpright = document.getElementById('btn-upright');
+    const btnFlip = document.getElementById('btn-flip');
+
+    const paletteGrid = document.getElementById('palette-grid');
+    const selectedColorHex = document.getElementById('selected-color-hex');
+
+    // --- State ---
+    const state = {
+      isAR: false,
+      isLocked: false,
+      placedInAR: false,
+      opacity: 0.75,
+      filter: 'original', // 'original' | 'outline-dark' | 'outline-light' | 'posterize'
+      edgeThreshold: 45,
+      widthMeters: 0.35, // 35 cm default
+      rotationDeg: 0,
+      isFlat: true,
+      flipped: false,
+      aspect: 1,
+      sourceImage: null,
+      cameraBgActive: false,
+    };
+
+    // --- Three.js Setup ---
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 50);
+    camera.position.set(0, 0.55, 0.55);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(renderer.domElement);
+
+    // OrbitControls for non-AR 3D Workbench preview
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.target.set(0, 0, 0);
+    controls.minDistance = 0.15;
+    controls.maxDistance = 3.0;
+
+    // Lighting
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.0);
+    scene.add(ambientLight);
+
+    // --- Workbench Cardboard Surface (shown only in non-AR mode without camera BG) ---
+    const workbenchGroup = new THREE.Group();
+    scene.add(workbenchGroup);
+
+    function createCardboardTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#b68c61';
+      ctx.fillRect(0, 0, 512, 512);
+
+      // Subtle corrugated paper grain
+      for (let y = 0; y < 512; y += 4) {
+        ctx.fillStyle = y % 8 === 0 ? 'rgba(90, 58, 28, 0.08)' : 'rgba(255, 235, 205, 0.05)';
+        ctx.fillRect(0, y, 512, 2);
+      }
+      // Subtle craft grid
+      ctx.strokeStyle = 'rgba(60, 38, 18, 0.16)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 512; i += 32) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, 512);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, i);
+        ctx.lineTo(512, i);
+        ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    const cardboardGeo = new THREE.PlaneGeometry(1.2, 0.9);
+    const cardboardMat = new THREE.MeshBasicMaterial({ map: createCardboardTexture() });
+    const cardboardMesh = new THREE.Mesh(cardboardGeo, cardboardMat);
+    cardboardMesh.rotation.x = -Math.PI / 2;
+    cardboardMesh.position.y = -0.002;
+    workbenchGroup.add(cardboardMesh);
+
+    // --- World-Locked Photo Anchor Group ---
+    // In AR, this group is placed at the hit-test pose (or XRAnchor pose) in world space.
+    // Moving the phone moves the XR camera, while photoAnchor stays fixed!
+    const photoAnchor = new THREE.Group();
+    scene.add(photoAnchor);
+
+    const photoGeo = new THREE.PlaneGeometry(1, 1);
+    const photoMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: state.opacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const photoMesh = new THREE.Mesh(photoGeo, photoMat);
+    photoAnchor.add(photoMesh);
+
+    // Subtle corner border frame around photo so user sees exact bounds on cardboard
+    const borderGeo = new THREE.EdgesGeometry(photoGeo);
+    const borderMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const borderLines = new THREE.LineSegments(borderGeo, borderMat);
+    photoMesh.add(borderLines);
+
+    // --- AR Reticle ---
+    const reticle = new THREE.Group();
+    const ringGeo = new THREE.RingGeometry(0.045, 0.06, 32).rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    reticle.add(ringMesh);
+
+    const dotGeo = new THREE.CircleGeometry(0.008, 16).rotateX(-Math.PI / 2);
+    const dotMesh = new THREE.Mesh(dotGeo, ringMat);
+    reticle.add(dotMesh);
+
+    reticle.matrixAutoUpdate = false;
+    reticle.visible = false;
+    scene.add(reticle);
+
+    // --- Image Processing (Original / Edge Detection / Posterize + Palette) ---
+    const processCanvas = document.createElement('canvas');
+    const processCtx = processCanvas.getContext('2d', { willReadFrequently: true });
+    let currentTexture = null;
+
+    function updatePhotoTransform() {
+      const w = state.widthMeters;
+      const h = w / state.aspect;
+      photoMesh.scale.set(state.flipped ? -w : w, h, 1);
+
+      const radZ = THREE.MathUtils.degToRad(state.rotationDeg);
+      if (state.isFlat) {
+        photoMesh.rotation.set(-Math.PI / 2, 0, radZ);
+      } else {
+        photoMesh.rotation.set(0, 0, radZ);
+      }
+      photoMat.opacity = state.opacity;
+      borderMat.opacity = state.isLocked ? 0.2 : 0.7;
+    }
+
+    function applyFilterAndTexture() {
+      if (!state.sourceImage) return;
+
+      const img = state.sourceImage;
+      const maxDim = 1024;
+      let w = img.width;
+      let h = img.height;
+      if (w > maxDim || h > maxDim) {
+        const ratio = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * ratio);
+        h = Math.round(h * ratio);
+      }
+
+      processCanvas.width = w;
+      processCanvas.height = h;
+      processCtx.clearRect(0, 0, w, h);
+      processCtx.drawImage(img, 0, 0, w, h);
+
+      if (state.filter === 'outline-dark' || state.filter === 'outline-light') {
+        const imgData = processCtx.getImageData(0, 0, w, h);
+        const src = imgData.data;
+        const out = processCtx.createImageData(w, h);
+        const dst = out.data;
+
+        // Grayscale buffer
+        const gray = new Float32Array(w * h);
+        for (let i = 0; i < w * h; i++) {
+          const idx = i * 4;
+          gray[i] = 0.299 * src[idx] + 0.587 * src[idx + 1] + 0.114 * src[idx + 2];
+        }
+
+        const isDark = state.filter === 'outline-dark';
+        const lineR = isDark ? 15 : 255;
+        const lineG = isDark ? 12 : 255;
+        const lineB = isDark ? 10 : 255;
+        const thresh = state.edgeThreshold;
+
+        // Sobel edge detection
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const i = y * w + x;
+            const gx =
+              -gray[i - w - 1] + gray[i - w + 1] +
+              -2 * gray[i - 1] + 2 * gray[i + 1] +
+              -gray[i + w - 1] + gray[i + w + 1];
+            const gy =
+              -gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1] +
+              gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1];
+            const mag = Math.sqrt(gx * gx + gy * gy);
+
+            const idx = i * 4;
+            if (mag > thresh) {
+              const alpha = Math.min(255, (mag - thresh) * 3);
+              dst[idx] = lineR;
+              dst[idx + 1] = lineG;
+              dst[idx + 2] = lineB;
+              dst[idx + 3] = alpha;
+            } else {
+              dst[idx + 3] = 0;
+            }
+          }
+        }
+        processCtx.putImageData(out, 0, 0);
+      } else if (state.filter === 'posterize') {
+        const imgData = processCtx.getImageData(0, 0, w, h);
+        const data = imgData.data;
+        const levels = 5;
+        const step = 255 / (levels - 1);
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = Math.round(data[i] / step) * step;
+          data[i + 1] = Math.round(data[i + 1] / step) * step;
+          data[i + 2] = Math.round(data[i + 2] / step) * step;
+        }
+        processCtx.putImageData(imgData, 0, 0);
+      }
+
+      if (currentTexture) currentTexture.dispose();
+      currentTexture = new THREE.CanvasTexture(processCanvas);
+      currentTexture.colorSpace = THREE.SRGBColorSpace;
+      photoMat.map = currentTexture;
+      photoMat.needsUpdate = true;
+    }
+
+    function extractPalette(img) {
+      const c = document.createElement('canvas');
+      c.width = 48;
+      c.height = 48;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, 48, 48);
+      const data = ctx.getImageData(0, 0, 48, 48).data;
+
+      const buckets = new Map();
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
+        // Quantize to 32-step buckets
+        const r = Math.round(data[i] / 32) * 32;
+        const g = Math.round(data[i + 1] / 32) * 32;
+        const b = Math.round(data[i + 2] / 32) * 32;
+        const key = `${Math.min(255, r)},${Math.min(255, g)},${Math.min(255, b)}`;
+        buckets.set(key, (buckets.get(key) || 0) + 1);
+      }
+
+      const sorted = [...buckets.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([k]) => {
+          const [r, g, b] = k.split(',').map(Number);
+          const hex = '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+          return { hex, r, g, b };
+        });
+
+      paletteGrid.innerHTML = '';
+      sorted.forEach(({ hex }) => {
+        const swatch = document.createElement('button');
+        swatch.type = 'button';
+        swatch.className = 'swatch';
+        swatch.style.background = hex;
+        swatch.title = hex;
+        swatch.addEventListener('click', () => {
+          document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+          swatch.classList.add('active');
+          selectedColorHex.textContent = hex;
+          selectedColorHex.style.borderLeft = `4px solid ${hex}`;
+        });
+        paletteGrid.appendChild(swatch);
+      });
+    }
+
+    function loadImageElement(img) {
+      state.sourceImage = img;
+      state.aspect = img.width / img.height || 1;
+      applyFilterAndTexture();
+      updatePhotoTransform();
+      extractPalette(img);
+    }
+
+    // --- Default Built-In Craft Template (Geometric Fox / Leaves) ---
+    function loadDefaultTemplate() {
+      const c = document.createElement('canvas');
+      c.width = 600;
+      c.height = 600;
+      const ctx = c.getContext('2d');
+
+      // Transparent-friendly warm craft illustration
+      ctx.fillStyle = '#fff9f0';
+      ctx.fillRect(0, 0, 600, 600);
+
+      // Stylized geometric fox head for cardboard crafting
+      const poly = (pts, fill, stroke = '#2b1d14') => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = stroke;
+        ctx.stroke();
+      };
+
+      // Ears
+      poly([[120, 90], [230, 170], [140, 260]], '#d95f18');
+      poly([[480, 90], [370, 170], [460, 260]], '#d95f18');
+      poly([[145, 130], [205, 175], [155, 230]], '#fbd3a8');
+      poly([[455, 130], [395, 175], [445, 230]], '#fbd3a8');
+
+      // Head facets
+      poly([[230, 170], [370, 170], [300, 300]], '#e86f24');
+      poly([[140, 260], [230, 170], [300, 300], [180, 360]], '#f28430');
+      poly([[460, 260], [370, 170], [300, 300], [420, 360]], '#f28430');
+
+      // Cheeks
+      poly([[180, 360], [300, 300], [300, 480]], '#fff3e2');
+      poly([[420, 360], [300, 300], [300, 480]], '#f6e4cc');
+
+      // Nose
+      poly([[275, 455], [325, 455], [300, 495]], '#221814');
+
+      // Eyes
+      ctx.fillStyle = '#1f1612';
+      ctx.beginPath();
+      ctx.arc(225, 315, 14, 0, Math.PI * 2);
+      ctx.arc(375, 315, 14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Label
+      ctx.fillStyle = '#7c6b5a';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('TAP "📷 PHOTO" TO LOAD YOUR OWN', 300, 555);
+
+      const img = new Image();
+      img.onload = () => loadImageElement(img);
+      img.src = c.toDataURL('image/png');
+    }
+
+    loadDefaultTemplate();
+
+    // --- File Upload ---
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        loadImageElement(img);
+        URL.revokeObjectURL(url);
+        showHint('Photo loaded! Adjust size & opacity, then Lock when ready.');
+      };
+      img.src = url;
+    });
+
+    // --- UI Controls ---
+    let hintTimeout = null;
+    function showHint(msg, duration = 3500) {
+      centerHint.textContent = msg;
+      centerHint.classList.remove('hidden');
+      clearTimeout(hintTimeout);
+      if (duration > 0) {
+        hintTimeout = setTimeout(() => centerHint.classList.add('hidden'), duration);
+      }
+    }
+
+    btnTogglePanel.addEventListener('click', () => {
+      toolsPanel.classList.toggle('collapsed');
+    });
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+      });
+    });
+
+    sliderOpacity.addEventListener('input', () => {
+      state.opacity = Number(sliderOpacity.value) / 100;
+      valOpacity.textContent = `${sliderOpacity.value}%`;
+      updatePhotoTransform();
+    });
+
+    document.querySelectorAll('[data-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        document.querySelectorAll('[data-filter]').forEach(c => c.classList.remove('active'));
+        chip.classList.add('active');
+        state.filter = chip.dataset.filter;
+        edgeRow.style.display = (state.filter === 'outline-dark' || state.filter === 'outline-light') ? 'flex' : 'none';
+        applyFilterAndTexture();
+      });
+    });
+
+    sliderEdge.addEventListener('input', () => {
+      state.edgeThreshold = Number(sliderEdge.value);
+      valEdge.textContent = sliderEdge.value;
+      applyFilterAndTexture();
+    });
+
+    sliderScale.addEventListener('input', () => {
+      const cm = Number(sliderScale.value);
+      state.widthMeters = cm / 100;
+      valScale.textContent = `${cm} cm`;
+      updatePhotoTransform();
+    });
+
+    sliderRotate.addEventListener('input', () => {
+      state.rotationDeg = Number(sliderRotate.value);
+      valRotate.textContent = `${state.rotationDeg}°`;
+      updatePhotoTransform();
+    });
+
+    btnFlat.addEventListener('click', () => {
+      state.isFlat = true;
+      btnFlat.classList.add('active');
+      btnUpright.classList.remove('active');
+      updatePhotoTransform();
+    });
+
+    btnUpright.addEventListener('click', () => {
+      state.isFlat = false;
+      btnUpright.classList.add('active');
+      btnFlat.classList.remove('active');
+      updatePhotoTransform();
+    });
+
+    btnFlip.addEventListener('click', () => {
+      state.flipped = !state.flipped;
+      btnFlip.classList.toggle('active', state.flipped);
+      updatePhotoTransform();
+    });
+
+    btnLock.addEventListener('click', () => {
+      state.isLocked = !state.isLocked;
+      btnLock.textContent = state.isLocked ? '🔒 Locked' : '🔓 Unlocked';
+      btnLock.classList.toggle('btn-locked', state.isLocked);
+      updatePhotoTransform();
+      if (state.isLocked) {
+        reticle.visible = false;
+        showHint('Placement locked! Move your phone freely to trace & color.');
+      } else {
+        showHint(state.isAR ? 'Unlocked. Aim at cardboard and tap "Place Here".' : 'Unlocked.');
+      }
+    });
+
+    // --- Non-AR Camera Background Toggle ---
+    let mediaStream = null;
+    btnCameraBg.addEventListener('click', async () => {
+      if (state.cameraBgActive) {
+        if (mediaStream) {
+          mediaStream.getTracks().forEach(t => t.stop());
+          mediaStream = null;
+        }
+        videoEl.style.display = 'none';
+        workbenchGroup.visible = true;
+        state.cameraBgActive = false;
+        btnCameraBg.classList.remove('btn-primary');
+        return;
+      }
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+          audio: false,
+        });
+        videoEl.srcObject = mediaStream;
+        videoEl.style.display = 'block';
+        workbenchGroup.visible = false;
+        state.cameraBgActive = true;
+        btnCameraBg.classList.add('btn-primary');
+        showHint('Live camera background active. For full 6DoF world-lock, tap "Start AR" on Android Chrome.');
+      } catch (err) {
+        showHint('Camera permission denied or unavailable.');
+      }
+    });
+
+    // --- WebXR AR Session Logic ---
+    let xrSession = null;
+    let xrRefSpace = null;
+    let hitTestSource = null;
+    let hitTestSourceRequested = false;
+    let placedAnchor = null;
+    let latestHitPose = null;
+
+    function placePhotoAtReticle(frame) {
+      if (!reticle.visible || state.isLocked) return;
+
+      // Position photoAnchor at the reticle's world matrix
+      photoAnchor.position.setFromMatrixPosition(reticle.matrix);
+      photoAnchor.quaternion.setFromRotationMatrix(reticle.matrix);
+      photoAnchor.visible = true;
+      state.placedInAR = true;
+
+      // Create an XRAnchor if supported for drift-free world locking
+      if (frame && latestHitPose && typeof frame.createAnchor === 'function') {
+        if (placedAnchor) {
+          placedAnchor.delete();
+          placedAnchor = null;
+        }
+        frame.createAnchor(latestHitPose.transform, xrRefSpace)
+          .then((anchor) => {
+            placedAnchor = anchor;
+          })
+          .catch(() => {
+            // Fallback to static local-floor world position (already set above)
+          });
+      }
+
+      // Auto-lock option or prompt user
+      showHint('Photo placed on cardboard! Tap 🔒 Lock when ready to trace & color.');
+    }
+
+    btnPlace.addEventListener('click', () => {
+      if (state.isAR && !state.isLocked) {
+        placePhotoAtReticle(null);
+      }
+    });
+
+    async function startAR() {
+      if (!navigator.xr) {
+        showHint('WebXR AR is not supported in this browser. Use Android Chrome over HTTPS, or use Cam BG / 3D Workbench.', 5000);
+        return;
+      }
+
+      const supported = await navigator.xr.isSessionSupported('immersive-ar').catch(() => false);
+      if (!supported) {
+        showHint('immersive-ar not supported on this device/browser. Try Android Chrome over HTTPS.', 5000);
+        return;
+      }
+
+      // Stop non-AR camera stream if active
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        mediaStream = null;
+        videoEl.style.display = 'none';
+        state.cameraBgActive = false;
+      }
+
+      try {
+        xrSession = await navigator.xr.requestSession('immersive-ar', {
+          requiredFeatures: ['hit-test'],
+          optionalFeatures: ['dom-overlay', 'anchors'],
+          domOverlay: { root: uiOverlay },
+        });
+
+        xrSession.addEventListener('end', onARSessionEnd);
+        xrSession.addEventListener('select', (ev) => {
+          if (!state.isLocked) {
+            placePhotoAtReticle(ev.frame);
+          }
+        });
+
+        await renderer.xr.setSession(xrSession);
+        xrRefSpace = await xrSession.requestReferenceSpace('local-floor').catch(() =>
+          xrSession.requestReferenceSpace('local')
+        );
+
+        state.isAR = true;
+        state.placedInAR = false;
+        workbenchGroup.visible = false;
+        controls.enabled = false;
+        photoAnchor.visible = false; // Wait until user places on cardboard
+
+        statusDot.classList.add('ar-active');
+        modeLabel.textContent = 'AR World-Locked';
+        btnAr.textContent = 'Exit AR';
+        btnAr.classList.remove('btn-primary');
+        btnPlace.style.display = 'inline-flex';
+        btnCameraBg.style.display = 'none';
+
+        showHint('Point phone at your cardboard to scan, then tap "Place Here" or tap the screen.', 5000);
+      } catch (err) {
+        showHint(`Could not start AR: ${err.message}`, 5000);
+      }
+    }
+
+    function onARSessionEnd() {
+      xrSession = null;
+      hitTestSource = null;
+      hitTestSourceRequested = false;
+      if (placedAnchor) {
+        placedAnchor.delete();
+        placedAnchor = null;
+      }
+
+      state.isAR = false;
+      reticle.visible = false;
+      workbenchGroup.visible = !state.cameraBgActive;
+      controls.enabled = true;
+
+      photoAnchor.visible = true;
+      photoAnchor.position.set(0, 0, 0);
+      photoAnchor.quaternion.identity();
+
+      statusDot.classList.remove('ar-active');
+      modeLabel.textContent = '3D Workbench';
+      btnAr.textContent = 'Start AR';
+      btnAr.classList.add('btn-primary');
+      btnPlace.style.display = 'none';
+      btnCameraBg.style.display = 'inline-flex';
+    }
+
+    btnAr.addEventListener('click', () => {
+      if (xrSession) {
+        xrSession.end();
+      } else {
+        startAR();
+      }
+    });
+
+    // --- Resize Handling ---
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // --- Render Loop ---
+    renderer.setAnimationLoop((timestamp, frame) => {
+      if (state.isAR && frame && xrSession) {
+        if (!hitTestSourceRequested) {
+          xrSession.requestReferenceSpace('viewer').then((viewerSpace) => {
+            xrSession.requestHitTestSource({ space: viewerSpace }).then((source) => {
+              hitTestSource = source;
+            });
+          });
+          hitTestSourceRequested = true;
+        }
+
+        // Update anchored photo pose if XRAnchor is active
+        if (placedAnchor && xrRefSpace && frame.trackedAnchors?.has(placedAnchor)) {
+          const anchorPose = frame.getPose(placedAnchor.anchorSpace, xrRefSpace);
+          if (anchorPose) {
+            const m = new THREE.Matrix4().fromArray(anchorPose.transform.matrix);
+            photoAnchor.position.setFromMatrixPosition(m);
+            photoAnchor.quaternion.setFromRotationMatrix(m);
+          }
+        }
+
+        // Update hit-test reticle when unlocked
+        if (hitTestSource && xrRefSpace && !state.isLocked) {
+          const hitTestResults = frame.getHitTestResults(hitTestSource);
+          if (hitTestResults.length > 0) {
+            const hit = hitTestResults[0];
+            const pose = hit.getPose(xrRefSpace);
+            if (pose) {
+              latestHitPose = pose;
+              reticle.visible = true;
+              reticle.matrix.fromArray(pose.transform.matrix);
+            }
+          } else {
+            reticle.visible = false;
+          }
+        } else {
+          reticle.visible = false;
+        }
+      } else {
+        controls.update();
+      }
+
+      renderer.render(scene, camera);
+    });
+  </script>
+</body>
+</html>

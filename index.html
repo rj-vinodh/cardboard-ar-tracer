@@ -479,6 +479,12 @@
             <span id="val-rotate" class="control-val">0°</span>
           </div>
 
+          <div id="distance-row" class="control-row" style="display:none;">
+            <span class="control-label">Distance</span>
+            <input id="slider-distance" type="range" min="20" max="120" value="45" />
+            <span id="val-distance" class="control-val">45 cm</span>
+          </div>
+
           <div class="control-row">
             <span class="control-label">Surface</span>
             <div class="chip-row" style="flex:1;">
@@ -534,6 +540,9 @@
     const valScale = document.getElementById('val-scale');
     const sliderRotate = document.getElementById('slider-rotate');
     const valRotate = document.getElementById('val-rotate');
+    const sliderDistance = document.getElementById('slider-distance');
+    const valDistance = document.getElementById('val-distance');
+    const distanceRow = document.getElementById('distance-row');
     const btnFlat = document.getElementById('btn-flat');
     const btnUpright = document.getElementById('btn-upright');
     const btnFlip = document.getElementById('btn-flip');
@@ -544,6 +553,7 @@
     // --- State ---
     const state = {
       isAR: false,
+      isGyroAR: false,
       isLocked: false,
       placedInAR: false,
       opacity: 0.75,
@@ -551,6 +561,7 @@
       edgeThreshold: 45,
       widthMeters: 0.35, // 35 cm default
       rotationDeg: 0,
+      gyroDistance: 0.45, // 45 cm default for Gyro AR
       isFlat: true,
       flipped: false,
       aspect: 1,
@@ -1056,21 +1067,160 @@
       showHint('Photo placed on cardboard! Tap 🔒 Lock when ready to trace & color.');
     }
 
+    sliderDistance.addEventListener('input', () => {
+      const cm = Number(sliderDistance.value);
+      state.gyroDistance = cm / 100;
+      valDistance.textContent = `${cm} cm`;
+      if (state.isGyroAR && !state.isLocked) {
+        placePhotoInGyroAR();
+      }
+    });
+
+    // --- Gyroscope + Camera AR Fallback (for iOS Safari & non-ARCore Android) ---
+    const gyroState = {
+      alpha: 0,
+      beta: 0,
+      gamma: 0,
+      screenOrientation: 0,
+      hasData: false,
+    };
+    const _zee = new THREE.Vector3(0, 0, 1);
+    const _euler = new THREE.Euler();
+    const _q0 = new THREE.Quaternion();
+    const _q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -PI/2 around X
+
+    function onDeviceOrientation(e) {
+      if (e.alpha === null || e.beta === null || e.gamma === null) return;
+      gyroState.alpha = THREE.MathUtils.degToRad(e.alpha);
+      gyroState.beta = THREE.MathUtils.degToRad(e.beta);
+      gyroState.gamma = THREE.MathUtils.degToRad(e.gamma);
+      gyroState.hasData = true;
+    }
+
+    function onScreenOrientationChange() {
+      const angle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+      gyroState.screenOrientation = THREE.MathUtils.degToRad(angle);
+    }
+
+    function updateGyroCamera() {
+      if (!gyroState.hasData) return;
+      _euler.set(gyroState.beta, gyroState.alpha, -gyroState.gamma, 'YXZ');
+      camera.quaternion.setFromEuler(_euler);
+      camera.quaternion.multiply(_q1);
+      camera.quaternion.multiply(_q0.setFromAxisAngle(_zee, -gyroState.screenOrientation));
+    }
+
+    function placePhotoInGyroAR() {
+      const forward = new THREE.Vector3(0, 0, -state.gyroDistance).applyQuaternion(camera.quaternion);
+      photoAnchor.position.copy(forward);
+      // Keep photo upright/flat relative to world horizon, facing user's horizontal yaw
+      const camEuler = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+      photoAnchor.quaternion.setFromEuler(new THREE.Euler(0, camEuler.y, 0, 'YXZ'));
+      photoAnchor.visible = true;
+      state.placedInAR = true;
+    }
+
+    async function startGyroAR() {
+      // Request iOS 13+ Motion & Orientation permission if required
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const perm = await DeviceOrientationEvent.requestPermission();
+          if (perm !== 'granted') {
+            showHint('Motion sensor permission denied. Using Camera Background mode.', 4500);
+          }
+        } catch {
+          // Proceed with camera even if motion permission fails
+        }
+      }
+
+      // Start rear camera
+      if (!state.cameraBgActive) {
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment' },
+            audio: false,
+          });
+          videoEl.srcObject = mediaStream;
+          videoEl.style.display = 'block';
+          state.cameraBgActive = true;
+        } catch {
+          showHint('Camera permission denied or unavailable. Showing 3D Gyro view.', 4000);
+        }
+      }
+
+      onScreenOrientationChange();
+      window.addEventListener('deviceorientation', onDeviceOrientation);
+      window.addEventListener('orientationchange', onScreenOrientationChange);
+
+      state.isGyroAR = true;
+      state.isAR = false;
+      workbenchGroup.visible = false;
+      controls.enabled = false;
+
+      camera.position.set(0, 0, 0);
+      camera.quaternion.identity();
+      updateGyroCamera();
+      placePhotoInGyroAR();
+
+      statusDot.classList.add('ar-active');
+      modeLabel.textContent = 'Gyro + Cam AR';
+      btnAr.textContent = 'Exit AR';
+      btnAr.classList.remove('btn-primary');
+      btnPlace.textContent = '📍 Re-center';
+      btnPlace.style.display = 'inline-flex';
+      btnCameraBg.style.display = 'none';
+      distanceRow.style.display = 'flex';
+
+      showHint('Gyro AR active! Aim at cardboard, tap "Re-center", then 🔒 Lock.', 5000);
+    }
+
+    function stopGyroAR() {
+      window.removeEventListener('deviceorientation', onDeviceOrientation);
+      window.removeEventListener('orientationchange', onScreenOrientationChange);
+      gyroState.hasData = false;
+
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        mediaStream = null;
+      }
+      videoEl.style.display = 'none';
+      state.cameraBgActive = false;
+      state.isGyroAR = false;
+
+      workbenchGroup.visible = true;
+      controls.enabled = true;
+      camera.position.set(0, 0.55, 0.55);
+      camera.lookAt(0, 0, 0);
+
+      photoAnchor.visible = true;
+      photoAnchor.position.set(0, 0, 0);
+      photoAnchor.quaternion.identity();
+
+      statusDot.classList.remove('ar-active');
+      modeLabel.textContent = '3D Workbench';
+      btnAr.textContent = 'Start AR';
+      btnAr.classList.add('btn-primary');
+      btnPlace.textContent = '📍 Place Here';
+      btnPlace.style.display = 'none';
+      btnCameraBg.style.display = 'inline-flex';
+      distanceRow.style.display = 'none';
+    }
+
     btnPlace.addEventListener('click', () => {
-      if (state.isAR && !state.isLocked) {
+      if (state.isLocked) return;
+      if (state.isAR) {
         placePhotoAtReticle(null);
+      } else if (state.isGyroAR) {
+        placePhotoInGyroAR();
+        showHint('Re-centered in front of camera! Tap 🔒 Lock when ready.');
       }
     });
 
     async function startAR() {
-      if (!navigator.xr) {
-        showHint('WebXR AR is not supported in this browser. Use Android Chrome over HTTPS, or use Cam BG / 3D Workbench.', 5000);
-        return;
-      }
-
-      const supported = await navigator.xr.isSessionSupported('immersive-ar').catch(() => false);
-      if (!supported) {
-        showHint('immersive-ar not supported on this device/browser. Try Android Chrome over HTTPS.', 5000);
+      const hasWebXR = 'xr' in navigator && await navigator.xr.isSessionSupported('immersive-ar').catch(() => false);
+      if (!hasWebXR) {
+        // Automatic fallback to Gyroscope + Camera AR for iOS Safari & non-ARCore Android
+        await startGyroAR();
         return;
       }
 
@@ -1108,15 +1258,18 @@
         photoAnchor.visible = false; // Wait until user places on cardboard
 
         statusDot.classList.add('ar-active');
-        modeLabel.textContent = 'AR World-Locked';
+        modeLabel.textContent = 'WebXR AR';
         btnAr.textContent = 'Exit AR';
         btnAr.classList.remove('btn-primary');
+        btnPlace.textContent = '📍 Place Here';
         btnPlace.style.display = 'inline-flex';
         btnCameraBg.style.display = 'none';
+        distanceRow.style.display = 'none';
 
         showHint('Point phone at your cardboard to scan, then tap "Place Here" or tap the screen.', 5000);
       } catch (err) {
-        showHint(`Could not start AR: ${err.message}`, 5000);
+        // Fallback to Gyro AR if WebXR session fails to start
+        await startGyroAR();
       }
     }
 
@@ -1149,6 +1302,8 @@
     btnAr.addEventListener('click', () => {
       if (xrSession) {
         xrSession.end();
+      } else if (state.isGyroAR) {
+        stopGyroAR();
       } else {
         startAR();
       }
@@ -1200,6 +1355,8 @@
         } else {
           reticle.visible = false;
         }
+      } else if (state.isGyroAR) {
+        updateGyroCamera();
       } else {
         controls.update();
       }

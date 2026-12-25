@@ -382,11 +382,99 @@
       border-radius: 8px;
       border: 1px solid rgba(255, 255, 255, 0.08);
     }
+
+    /* Visual Anchor Lines Overlay */
+    #anchor-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 5;
+      pointer-events: none;
+      display: none;
+    }
+
+    #anchor-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    .anchor-poly {
+      fill: rgba(245, 158, 11, 0.05);
+      stroke: #f59e0b;
+      stroke-width: 2;
+      stroke-dasharray: 6 5;
+    }
+
+    .anchor-poly.locked {
+      stroke: #22c55e;
+      fill: none;
+      stroke-width: 1.5;
+      stroke-opacity: 0.65;
+    }
+
+    .anchor-handle {
+      position: absolute;
+      width: 38px;
+      height: 38px;
+      margin-left: -19px;
+      margin-top: -19px;
+      border-radius: 50%;
+      border: 2px solid #f59e0b;
+      background: rgba(20, 18, 16, 0.45);
+      color: #faf6f0;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: auto;
+      touch-action: none;
+      cursor: grab;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+    }
+
+    .anchor-handle::after {
+      content: '';
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #f59e0b;
+    }
+
+    .anchor-handle.locked {
+      width: 22px;
+      height: 22px;
+      margin-left: -11px;
+      margin-top: -11px;
+      border-color: #22c55e;
+      background: rgba(34, 197, 94, 0.2);
+      pointer-events: none;
+      font-size: 0;
+    }
+
+    .anchor-handle.locked::after {
+      background: #22c55e;
+      width: 4px;
+      height: 4px;
+    }
   </style>
 </head>
 <body>
   <video id="camera-feed" autoplay playsinline muted></video>
   <div id="canvas-container"></div>
+
+  <!-- 4-Point Visual Anchor Lines Overlay -->
+  <div id="anchor-overlay">
+    <svg id="anchor-svg">
+      <polygon id="anchor-poly" class="anchor-poly" points="0,0 0,0 0,0 0,0" />
+    </svg>
+    <div class="anchor-handle" data-idx="0">1</div>
+    <div class="anchor-handle" data-idx="1">2</div>
+    <div class="anchor-handle" data-idx="2">3</div>
+    <div class="anchor-handle" data-idx="3">4</div>
+  </div>
 
   <div id="ui-overlay">
     <!-- Top Bar -->
@@ -549,11 +637,14 @@
 
     const paletteGrid = document.getElementById('palette-grid');
     const selectedColorHex = document.getElementById('selected-color-hex');
+    const anchorOverlay = document.getElementById('anchor-overlay');
+    const anchorPoly = document.getElementById('anchor-poly');
+    const anchorHandles = [...document.querySelectorAll('.anchor-handle')];
 
     // --- State ---
     const state = {
       isAR: false,
-      isGyroAR: false,
+      isAnchorAR: false,
       isLocked: false,
       placedInAR: false,
       opacity: 0.75,
@@ -561,7 +652,6 @@
       edgeThreshold: 45,
       widthMeters: 0.35, // 35 cm default
       rotationDeg: 0,
-      gyroDistance: 0.45, // 45 cm default for Gyro AR
       isFlat: true,
       flipped: false,
       aspect: 1,
@@ -683,15 +773,22 @@
     let currentTexture = null;
 
     function updatePhotoTransform() {
-      const w = state.widthMeters;
-      const h = w / state.aspect;
-      photoMesh.scale.set(state.flipped ? -w : w, h, 1);
-
       const radZ = THREE.MathUtils.degToRad(state.rotationDeg);
-      if (state.isFlat) {
-        photoMesh.rotation.set(-Math.PI / 2, 0, radZ);
-      } else {
+      if (state.isAnchorAR) {
+        const relScale = state.widthMeters / 0.35;
+        const fitW = state.aspect >= 1 ? 1.0 : state.aspect;
+        const fitH = state.aspect >= 1 ? 1.0 / state.aspect : 1.0;
+        photoMesh.scale.set((state.flipped ? -fitW : fitW) * relScale, fitH * relScale, 1);
         photoMesh.rotation.set(0, 0, radZ);
+      } else {
+        const w = state.widthMeters;
+        const h = w / state.aspect;
+        photoMesh.scale.set(state.flipped ? -w : w, h, 1);
+        if (state.isFlat) {
+          photoMesh.rotation.set(-Math.PI / 2, 0, radZ);
+        } else {
+          photoMesh.rotation.set(0, 0, radZ);
+        }
       }
       photoMat.opacity = state.opacity;
       borderMat.opacity = state.isLocked ? 0.2 : 0.7;
@@ -993,7 +1090,16 @@
       btnLock.textContent = state.isLocked ? '🔒 Locked' : '🔓 Unlocked';
       btnLock.classList.toggle('btn-locked', state.isLocked);
       updatePhotoTransform();
-      if (state.isLocked) {
+      if (state.isAnchorAR) {
+        anchorPoly.classList.toggle('locked', state.isLocked);
+        anchorHandles.forEach(h => h.classList.toggle('locked', state.isLocked));
+        if (state.isLocked) {
+          captureAnchorTemplates();
+          showHint('Locked onto 4 anchor marks! Move phone closer/farther or tilt — depth & angle stay calibrated.');
+        } else {
+          showHint('Unlocked. Drag the 4 anchor corners onto 4 marks on your cardboard.');
+        }
+      } else if (state.isLocked) {
         reticle.visible = false;
         showHint('Placement locked! Move your phone freely to trace & color.');
       } else {
@@ -1067,73 +1173,297 @@
       showHint('Photo placed on cardboard! Tap 🔒 Lock when ready to trace & color.');
     }
 
-    sliderDistance.addEventListener('input', () => {
-      const cm = Number(sliderDistance.value);
-      state.gyroDistance = cm / 100;
-      valDistance.textContent = `${cm} cm`;
-      if (state.isGyroAR && !state.isLocked) {
-        placePhotoInGyroAR();
-      }
+    // --- Visual Anchor Lines + 4-Point Homography AR (True Planar Lock on Any Phone) ---
+    const ndcCamera = new THREE.Camera(); // Identity projection + view for exact homography warp
+    const trackCanvas = document.createElement('canvas');
+    const trackCtx = trackCanvas.getContext('2d', { willReadFrequently: true });
+
+    const PATCH_R = 8; // 17x17 patch
+    const PATCH_SIZE = PATCH_R * 2 + 1;
+    const SEARCH_R = 26;
+
+    const anchorPoints = [
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+    ];
+    let anchorTemplates = [null, null, null, null]; // Float32Array mean-removed patches
+
+    function resetAnchorPoints() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const box = Math.min(w, h) * 0.46;
+      const cx = w * 0.5;
+      const cy = h * 0.44;
+      anchorPoints[0].x = cx - box * 0.5; anchorPoints[0].y = cy - box * 0.5;
+      anchorPoints[1].x = cx + box * 0.5; anchorPoints[1].y = cy - box * 0.5;
+      anchorPoints[2].x = cx + box * 0.5; anchorPoints[2].y = cy + box * 0.5;
+      anchorPoints[3].x = cx - box * 0.5; anchorPoints[3].y = cy + box * 0.5;
+      syncAnchorOverlay();
+      applyAnchorHomography();
+    }
+
+    function syncAnchorOverlay() {
+      const ptsStr = anchorPoints.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      anchorPoly.setAttribute('points', ptsStr);
+      anchorHandles.forEach((h, i) => {
+        h.style.left = `${anchorPoints[i].x}px`;
+        h.style.top = `${anchorPoints[i].y}px`;
+      });
+    }
+
+    // Dragging the 4 anchor corners
+    let draggingIdx = -1;
+    anchorHandles.forEach((handle) => {
+      handle.addEventListener('pointerdown', (e) => {
+        if (state.isLocked) return;
+        draggingIdx = Number(handle.dataset.idx);
+        handle.setPointerCapture(e.pointerId);
+        e.stopPropagation();
+      });
+      handle.addEventListener('pointermove', (e) => {
+        if (draggingIdx !== Number(handle.dataset.idx) || state.isLocked) return;
+        anchorPoints[draggingIdx].x = Math.max(16, Math.min(window.innerWidth - 16, e.clientX));
+        anchorPoints[draggingIdx].y = Math.max(16, Math.min(window.innerHeight - 16, e.clientY));
+        syncAnchorOverlay();
+        applyAnchorHomography();
+      });
+      handle.addEventListener('pointerup', () => { draggingIdx = -1; });
+      handle.addEventListener('pointercancel', () => { draggingIdx = -1; });
     });
 
-    // --- Gyroscope + Camera AR Fallback (for iOS Safari & non-ARCore Android) ---
-    const gyroState = {
-      alpha: 0,
-      beta: 0,
-      gamma: 0,
-      screenOrientation: 0,
-      hasData: false,
-    };
-    const _zee = new THREE.Vector3(0, 0, 1);
-    const _euler = new THREE.Euler();
-    const _q0 = new THREE.Quaternion();
-    const _q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -PI/2 around X
+    // Solve 8x8 homography from unit square (-0.5, 0.5)..(-0.5, -0.5) to 4 NDC corners
+    function solveHomography(dstPts) {
+      const src = [
+        [-0.5,  0.5],
+        [ 0.5,  0.5],
+        [ 0.5, -0.5],
+        [-0.5, -0.5],
+      ];
+      const A = [];
+      const b = [];
+      for (let i = 0; i < 4; i++) {
+        const [sx, sy] = src[i];
+        const [dx, dy] = dstPts[i];
+        A.push([sx, sy, 1, 0, 0, 0, -dx * sx, -dx * sy]);
+        b.push(dx);
+        A.push([0, 0, 0, sx, sy, 1, -dy * sx, -dy * sy]);
+        b.push(dy);
+      }
 
-    function onDeviceOrientation(e) {
-      if (e.alpha === null || e.beta === null || e.gamma === null) return;
-      gyroState.alpha = THREE.MathUtils.degToRad(e.alpha);
-      gyroState.beta = THREE.MathUtils.degToRad(e.beta);
-      gyroState.gamma = THREE.MathUtils.degToRad(e.gamma);
-      gyroState.hasData = true;
-    }
+      // Gaussian elimination with partial pivoting
+      const n = 8;
+      for (let col = 0; col < n; col++) {
+        let maxRow = col;
+        for (let r = col + 1; r < n; r++) {
+          if (Math.abs(A[r][col]) > Math.abs(A[maxRow][col])) maxRow = r;
+        }
+        [A[col], A[maxRow]] = [A[maxRow], A[col]];
+        [b[col], b[maxRow]] = [b[maxRow], b[col]];
 
-    function onScreenOrientationChange() {
-      const angle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
-      gyroState.screenOrientation = THREE.MathUtils.degToRad(angle);
-    }
+        const pivot = A[col][col];
+        if (Math.abs(pivot) < 1e-8) return null;
 
-    function updateGyroCamera() {
-      if (!gyroState.hasData) return;
-      _euler.set(gyroState.beta, gyroState.alpha, -gyroState.gamma, 'YXZ');
-      camera.quaternion.setFromEuler(_euler);
-      camera.quaternion.multiply(_q1);
-      camera.quaternion.multiply(_q0.setFromAxisAngle(_zee, -gyroState.screenOrientation));
-    }
-
-    function placePhotoInGyroAR() {
-      const forward = new THREE.Vector3(0, 0, -state.gyroDistance).applyQuaternion(camera.quaternion);
-      photoAnchor.position.copy(forward);
-      // Keep photo upright/flat relative to world horizon, facing user's horizontal yaw
-      const camEuler = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
-      photoAnchor.quaternion.setFromEuler(new THREE.Euler(0, camEuler.y, 0, 'YXZ'));
-      photoAnchor.visible = true;
-      state.placedInAR = true;
-    }
-
-    async function startGyroAR() {
-      // Request iOS 13+ Motion & Orientation permission if required
-      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        try {
-          const perm = await DeviceOrientationEvent.requestPermission();
-          if (perm !== 'granted') {
-            showHint('Motion sensor permission denied. Using Camera Background mode.', 4500);
-          }
-        } catch {
-          // Proceed with camera even if motion permission fails
+        for (let r = col + 1; r < n; r++) {
+          const factor = A[r][col] / pivot;
+          for (let c = col; c < n; c++) A[r][c] -= factor * A[col][c];
+          b[r] -= factor * b[col];
         }
       }
 
-      // Start rear camera
+      const h = new Array(8);
+      for (let r = n - 1; r >= 0; r--) {
+        let sum = b[r];
+        for (let c = r + 1; c < n; c++) sum -= A[r][c] * h[c];
+        h[r] = sum / A[r][r];
+      }
+      return h; // [h00, h01, h02, h10, h11, h12, h20, h21], h22 = 1
+    }
+
+    function applyAnchorHomography() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const ndcPts = anchorPoints.map(p => [
+        (p.x / w) * 2 - 1,
+        -(p.y / h) * 2 + 1,
+      ]);
+      const hom = solveHomography(ndcPts);
+      if (!hom) return;
+      photoAnchor.matrixAutoUpdate = false;
+      photoAnchor.matrix.set(
+        hom[0], hom[1], 0, hom[2],
+        hom[3], hom[4], 0, hom[5],
+        0,      0,      1, 0,
+        hom[6], hom[7], 0, 1
+      );
+      photoAnchor.matrixWorldNeedsUpdate = true;
+    }
+
+    function getTrackingGrayFrame() {
+      if (!videoEl.videoWidth || !videoEl.videoHeight) return null;
+      const trackW = 320;
+      const trackH = Math.max(180, Math.round(trackW * (window.innerHeight / window.innerWidth)));
+      if (trackCanvas.width !== trackW || trackCanvas.height !== trackH) {
+        trackCanvas.width = trackW;
+        trackCanvas.height = trackH;
+      }
+
+      const videoAspect = videoEl.videoWidth / videoEl.videoHeight;
+      const screenAspect = window.innerWidth / window.innerHeight;
+      let sx = 0, sy = 0, sw = videoEl.videoWidth, sh = videoEl.videoHeight;
+      if (videoAspect > screenAspect) {
+        sw = videoEl.videoHeight * screenAspect;
+        sx = (videoEl.videoWidth - sw) / 2;
+      } else {
+        sh = videoEl.videoWidth / screenAspect;
+        sy = (videoEl.videoHeight - sh) / 2;
+      }
+
+      trackCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, trackW, trackH);
+      const data = trackCtx.getImageData(0, 0, trackW, trackH).data;
+      const gray = new Uint8Array(trackW * trackH);
+      for (let i = 0; i < gray.length; i++) {
+        const idx = i * 4;
+        gray[i] = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
+      }
+      return { gray, w: trackW, h: trackH };
+    }
+
+    function extractZeroMeanPatch(gray, w, h, cx, cy) {
+      const ix = Math.round(cx);
+      const iy = Math.round(cy);
+      if (ix < PATCH_R || ix >= w - PATCH_R || iy < PATCH_R || iy >= h - PATCH_R) return null;
+      const patch = new Float32Array(PATCH_SIZE * PATCH_SIZE);
+      let sum = 0;
+      let k = 0;
+      for (let dy = -PATCH_R; dy <= PATCH_R; dy++) {
+        const row = (iy + dy) * w;
+        for (let dx = -PATCH_R; dx <= PATCH_R; dx++) {
+          const val = gray[row + ix + dx];
+          patch[k++] = val;
+          sum += val;
+        }
+      }
+      const mean = sum / patch.length;
+      for (let i = 0; i < patch.length; i++) patch[i] -= mean;
+      return patch;
+    }
+
+    function captureAnchorTemplates() {
+      const frame = getTrackingGrayFrame();
+      if (!frame) return;
+      const scaleX = frame.w / window.innerWidth;
+      const scaleY = frame.h / window.innerHeight;
+      anchorTemplates = anchorPoints.map(p =>
+        extractZeroMeanPatch(frame.gray, frame.w, frame.h, p.x * scaleX, p.y * scaleY)
+      );
+    }
+
+    function trackAnchors() {
+      const frame = getTrackingGrayFrame();
+      if (!frame) return;
+      const { gray, w, h } = frame;
+      const scaleX = w / window.innerWidth;
+      const scaleY = h / window.innerHeight;
+      let anyMoved = false;
+
+      for (let i = 0; i < 4; i++) {
+        const tmpl = anchorTemplates[i];
+        if (!tmpl) continue;
+
+        const curX = Math.round(anchorPoints[i].x * scaleX);
+        const curY = Math.round(anchorPoints[i].y * scaleY);
+
+        const minX = Math.max(PATCH_R, curX - SEARCH_R);
+        const maxX = Math.min(w - PATCH_R - 1, curX + SEARCH_R);
+        const minY = Math.max(PATCH_R, curY - SEARCH_R);
+        const maxY = Math.min(h - PATCH_R - 1, curY + SEARCH_R);
+
+        let bestSad = Infinity;
+        let bestX = curX;
+        let bestY = curY;
+
+        // Coarse pass (step 2)
+        for (let cy = minY; cy <= maxY; cy += 2) {
+          for (let cx = minX; cx <= maxX; cx += 2) {
+            let sum = 0;
+            let count = 0;
+            for (let dy = -PATCH_R; dy <= PATCH_R; dy += 2) {
+              const row = (cy + dy) * w;
+              for (let dx = -PATCH_R; dx <= PATCH_R; dx += 2) {
+                sum += gray[row + cx + dx];
+                count++;
+              }
+            }
+            const mean = sum / count;
+            let sad = 0;
+            for (let dy = -PATCH_R; dy <= PATCH_R; dy += 2) {
+              const row = (cy + dy) * w;
+              const tRow = (dy + PATCH_R) * PATCH_SIZE;
+              for (let dx = -PATCH_R; dx <= PATCH_R; dx += 2) {
+                sad += Math.abs((gray[row + cx + dx] - mean) - tmpl[tRow + dx + PATCH_R]);
+              }
+            }
+            if (sad < bestSad) {
+              bestSad = sad;
+              bestX = cx;
+              bestY = cy;
+            }
+          }
+        }
+
+        // Fine pass (step 1 around coarse best)
+        const fMinX = Math.max(PATCH_R, bestX - 2);
+        const fMaxX = Math.min(w - PATCH_R - 1, bestX + 2);
+        const fMinY = Math.max(PATCH_R, bestY - 2);
+        const fMaxY = Math.min(h - PATCH_R - 1, bestY + 2);
+        bestSad = Infinity;
+
+        for (let cy = fMinY; cy <= fMaxY; cy++) {
+          for (let cx = fMinX; cx <= fMaxX; cx++) {
+            let sum = 0;
+            for (let dy = -PATCH_R; dy <= PATCH_R; dy++) {
+              const row = (cy + dy) * w;
+              for (let dx = -PATCH_R; dx <= PATCH_R; dx++) {
+                sum += gray[row + cx + dx];
+              }
+            }
+            const mean = sum / (PATCH_SIZE * PATCH_SIZE);
+            let sad = 0;
+            let k = 0;
+            for (let dy = -PATCH_R; dy <= PATCH_R; dy++) {
+              const row = (cy + dy) * w;
+              for (let dx = -PATCH_R; dx <= PATCH_R; dx++) {
+                sad += Math.abs((gray[row + cx + dx] - mean) - tmpl[k++]);
+              }
+            }
+            if (sad < bestSad) {
+              bestSad = sad;
+              bestX = cx;
+              bestY = cy;
+            }
+          }
+        }
+
+        // Reject wild jumps if occluded (average pixel diff > 36)
+        const avgDiff = bestSad / (PATCH_SIZE * PATCH_SIZE);
+        if (avgDiff < 36) {
+          const targetScreenX = bestX / scaleX;
+          const targetScreenY = bestY / scaleY;
+          anchorPoints[i].x += (targetScreenX - anchorPoints[i].x) * 0.7;
+          anchorPoints[i].y += (targetScreenY - anchorPoints[i].y) * 0.7;
+          anyMoved = true;
+        }
+      }
+
+      if (anyMoved) {
+        syncAnchorOverlay();
+        applyAnchorHomography();
+      }
+    }
+
+    async function startAnchorAR() {
       if (!state.cameraBgActive) {
         try {
           mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -1144,57 +1474,63 @@
           videoEl.style.display = 'block';
           state.cameraBgActive = true;
         } catch {
-          showHint('Camera permission denied or unavailable. Showing 3D Gyro view.', 4000);
+          showHint('Camera permission denied or unavailable.', 4000);
+          return;
         }
       }
 
-      onScreenOrientationChange();
-      window.addEventListener('deviceorientation', onDeviceOrientation);
-      window.addEventListener('orientationchange', onScreenOrientationChange);
-
-      state.isGyroAR = true;
+      state.isAnchorAR = true;
       state.isAR = false;
+      state.isLocked = false;
+      btnLock.textContent = '🔓 Unlocked';
+      btnLock.classList.remove('btn-locked');
+      anchorPoly.classList.remove('locked');
+      anchorHandles.forEach(h => h.classList.remove('locked'));
+
       workbenchGroup.visible = false;
       controls.enabled = false;
+      anchorOverlay.style.display = 'block';
+      photoAnchor.visible = true;
 
-      camera.position.set(0, 0, 0);
-      camera.quaternion.identity();
-      updateGyroCamera();
-      placePhotoInGyroAR();
+      resetAnchorPoints();
+      updatePhotoTransform();
 
       statusDot.classList.add('ar-active');
-      modeLabel.textContent = 'Gyro + Cam AR';
+      modeLabel.textContent = 'Anchor + Cam AR';
       btnAr.textContent = 'Exit AR';
       btnAr.classList.remove('btn-primary');
-      btnPlace.textContent = '📍 Re-center';
+      btnPlace.textContent = '📍 Reset Box';
       btnPlace.style.display = 'inline-flex';
       btnCameraBg.style.display = 'none';
-      distanceRow.style.display = 'flex';
+      distanceRow.style.display = 'none';
 
-      showHint('Gyro AR active! Aim at cardboard, tap "Re-center", then 🔒 Lock.', 5000);
+      showHint('Drag corners 1–4 onto 4 dark marks/corners on your cardboard, then tap 🔒 Lock.', 6000);
     }
 
-    function stopGyroAR() {
-      window.removeEventListener('deviceorientation', onDeviceOrientation);
-      window.removeEventListener('orientationchange', onScreenOrientationChange);
-      gyroState.hasData = false;
-
+    function stopAnchorAR() {
       if (mediaStream) {
         mediaStream.getTracks().forEach(t => t.stop());
         mediaStream = null;
       }
       videoEl.style.display = 'none';
       state.cameraBgActive = false;
-      state.isGyroAR = false;
+      state.isAnchorAR = false;
+      state.isLocked = false;
+      btnLock.textContent = '🔓 Unlocked';
+      btnLock.classList.remove('btn-locked');
+      anchorOverlay.style.display = 'none';
 
       workbenchGroup.visible = true;
       controls.enabled = true;
       camera.position.set(0, 0.55, 0.55);
       camera.lookAt(0, 0, 0);
 
+      photoAnchor.matrixAutoUpdate = true;
       photoAnchor.visible = true;
       photoAnchor.position.set(0, 0, 0);
       photoAnchor.quaternion.identity();
+      photoAnchor.scale.set(1, 1, 1);
+      updatePhotoTransform();
 
       statusDot.classList.remove('ar-active');
       modeLabel.textContent = '3D Workbench';
@@ -1203,24 +1539,23 @@
       btnPlace.textContent = '📍 Place Here';
       btnPlace.style.display = 'none';
       btnCameraBg.style.display = 'inline-flex';
-      distanceRow.style.display = 'none';
     }
 
     btnPlace.addEventListener('click', () => {
       if (state.isLocked) return;
       if (state.isAR) {
         placePhotoAtReticle(null);
-      } else if (state.isGyroAR) {
-        placePhotoInGyroAR();
-        showHint('Re-centered in front of camera! Tap 🔒 Lock when ready.');
+      } else if (state.isAnchorAR) {
+        resetAnchorPoints();
+        showHint('Anchor box reset. Drag corners 1–4 onto your cardboard marks.');
       }
     });
 
     async function startAR() {
       const hasWebXR = 'xr' in navigator && await navigator.xr.isSessionSupported('immersive-ar').catch(() => false);
       if (!hasWebXR) {
-        // Automatic fallback to Gyroscope + Camera AR for iOS Safari & non-ARCore Android
-        await startGyroAR();
+        // Automatic fallback to 4-Point Visual Anchor Lines + Camera AR
+        await startAnchorAR();
         return;
       }
 
@@ -1255,6 +1590,7 @@
         state.placedInAR = false;
         workbenchGroup.visible = false;
         controls.enabled = false;
+        photoAnchor.matrixAutoUpdate = true;
         photoAnchor.visible = false; // Wait until user places on cardboard
 
         statusDot.classList.add('ar-active');
@@ -1268,8 +1604,8 @@
 
         showHint('Point phone at your cardboard to scan, then tap "Place Here" or tap the screen.', 5000);
       } catch (err) {
-        // Fallback to Gyro AR if WebXR session fails to start
-        await startGyroAR();
+        // Fallback to Visual Anchor AR if WebXR session fails to start
+        await startAnchorAR();
       }
     }
 
@@ -1287,6 +1623,7 @@
       workbenchGroup.visible = !state.cameraBgActive;
       controls.enabled = true;
 
+      photoAnchor.matrixAutoUpdate = true;
       photoAnchor.visible = true;
       photoAnchor.position.set(0, 0, 0);
       photoAnchor.quaternion.identity();
@@ -1302,8 +1639,8 @@
     btnAr.addEventListener('click', () => {
       if (xrSession) {
         xrSession.end();
-      } else if (state.isGyroAR) {
-        stopGyroAR();
+      } else if (state.isAnchorAR) {
+        stopAnchorAR();
       } else {
         startAR();
       }
@@ -1314,6 +1651,10 @@
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      if (state.isAnchorAR) {
+        syncAnchorOverlay();
+        applyAnchorHomography();
+      }
     });
 
     // --- Render Loop ---
@@ -1355,13 +1696,17 @@
         } else {
           reticle.visible = false;
         }
-      } else if (state.isGyroAR) {
-        updateGyroCamera();
+
+        renderer.render(scene, camera);
+      } else if (state.isAnchorAR) {
+        if (state.isLocked) {
+          trackAnchors();
+        }
+        renderer.render(scene, ndcCamera);
       } else {
         controls.update();
+        renderer.render(scene, camera);
       }
-
-      renderer.render(scene, camera);
     });
   </script>
 </body>

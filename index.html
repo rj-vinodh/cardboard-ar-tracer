@@ -4,8 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Cardboard AR Tracer &amp; Color Studio</title>
-  <meta name="description" content="Place any photo in world-locked AR using Three.js to trace and color directly onto cardboard without printing." />
+  <meta name="description" content="Place any photo on any plain surface in AR using 8th Wall SLAM and Three.js to trace and color directly onto cardboard." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📦</text></svg>" />
+  <script src="https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1/dist/xr.js" async crossorigin="anonymous" data-preload-chunks="slam"></script>
   <script type="importmap">
     {
       "imports": {
@@ -459,11 +460,22 @@
       width: 4px;
       height: 4px;
     }
+
+    #xr8-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      display: none;
+      touch-action: none;
+    }
   </style>
 </head>
 <body>
   <video id="camera-feed" autoplay playsinline muted></video>
   <div id="canvas-container"></div>
+  <canvas id="xr8-canvas"></canvas>
 
   <!-- 4-Point Visual Anchor Lines Overlay -->
   <div id="anchor-overlay">
@@ -602,8 +614,11 @@
     import * as THREE from 'three';
     import { OrbitControls } from './vendor/OrbitControls.js';
 
+    window.THREE = THREE;
+
     // --- DOM Elements ---
     const container = document.getElementById('canvas-container');
+    const xr8Canvas = document.getElementById('xr8-canvas');
     const videoEl = document.getElementById('camera-feed');
     const uiOverlay = document.getElementById('ui-overlay');
     const statusDot = document.getElementById('status-dot');
@@ -644,6 +659,7 @@
     // --- State ---
     const state = {
       isAR: false,
+      isSlamAR: false,
       isAnchorAR: false,
       isLocked: false,
       placedInAR: false,
@@ -772,6 +788,15 @@
     const processCtx = processCanvas.getContext('2d', { willReadFrequently: true });
     let currentTexture = null;
 
+    const xr8State = {
+      photoAnchor: null,
+      photoMesh: null,
+      photoMat: null,
+      borderMat: null,
+      reticle: null,
+      placed: false,
+    };
+
     function updatePhotoTransform() {
       const radZ = THREE.MathUtils.degToRad(state.rotationDeg);
       if (state.isAnchorAR) {
@@ -792,6 +817,19 @@
       }
       photoMat.opacity = state.opacity;
       borderMat.opacity = state.isLocked ? 0.2 : 0.7;
+
+      if (xr8State.photoMesh && xr8State.photoMat && xr8State.borderMat) {
+        const w = state.widthMeters;
+        const h = w / state.aspect;
+        xr8State.photoMesh.scale.set(state.flipped ? -w : w, h, 1);
+        if (state.isFlat) {
+          xr8State.photoMesh.rotation.set(-Math.PI / 2, 0, radZ);
+        } else {
+          xr8State.photoMesh.rotation.set(0, 0, radZ);
+        }
+        xr8State.photoMat.opacity = state.opacity;
+        xr8State.borderMat.opacity = state.isLocked ? 0.15 : 0.7;
+      }
     }
 
     function applyFilterAndTexture() {
@@ -875,6 +913,11 @@
       currentTexture.colorSpace = THREE.SRGBColorSpace;
       photoMat.map = currentTexture;
       photoMat.needsUpdate = true;
+
+      if (xr8State.photoMat) {
+        xr8State.photoMat.map = currentTexture;
+        xr8State.photoMat.needsUpdate = true;
+      }
     }
 
     function extractPalette(img) {
@@ -1541,10 +1584,225 @@
       btnCameraBg.style.display = 'inline-flex';
     }
 
+    // --- 8th Wall SLAM Engine (Plain Surface Detection on iOS & Android) ---
+    const slamRaycaster = new THREE.Raycaster();
+    const slamGroundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const slamCenterNDC = new THREE.Vector2(0, 0);
+    const slamHitTarget = new THREE.Vector3();
+
+    function waitForXR8(timeoutMs = 7000) {
+      if (window.XR8) return Promise.resolve(window.XR8);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('XR8 load timeout')), timeoutMs);
+        window.addEventListener('xrloaded', () => {
+          clearTimeout(timer);
+          resolve(window.XR8);
+        }, { once: true });
+      });
+    }
+
+    function placePhotoInSlamAR() {
+      if (!xr8State.photoAnchor || !xr8State.reticle || state.isLocked) return;
+      xr8State.photoAnchor.position.copy(xr8State.reticle.position);
+      xr8State.photoAnchor.visible = true;
+      xr8State.placed = true;
+      showHint('Photo placed on surface! Move phone freely, or tap 🔒 Lock to prevent accidental moves.');
+    }
+
+    function initSlamPipelineModule() {
+      return {
+        name: 'cardboard-slam-tracer',
+        onStart: () => {
+          const { scene: xrScene, camera: xrCam, renderer: xrRenderer } = XR8.Threejs.xrScene();
+          xrRenderer.outputColorSpace = THREE.SRGBColorSpace;
+          xrScene.add(new THREE.AmbientLight(0xffffff, 1.0));
+
+          // Surface reticle
+          const rGroup = new THREE.Group();
+          const rRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.055, 0.075, 32).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+          );
+          const rDot = new THREE.Mesh(
+            new THREE.CircleGeometry(0.01, 16).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+          );
+          rGroup.add(rRing, rDot);
+          xrScene.add(rGroup);
+          xr8State.reticle = rGroup;
+
+          // World-locked photo anchor
+          const pAnchor = new THREE.Group();
+          pAnchor.visible = false;
+          const pGeo = new THREE.PlaneGeometry(1, 1);
+          const pMat = new THREE.MeshBasicMaterial({
+            map: currentTexture,
+            transparent: true,
+            opacity: state.opacity,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          const pMesh = new THREE.Mesh(pGeo, pMat);
+          const bMat = new THREE.LineBasicMaterial({
+            color: 0xf59e0b,
+            transparent: true,
+            opacity: 0.7,
+          });
+          const bLines = new THREE.LineSegments(new THREE.EdgesGeometry(pGeo), bMat);
+          pMesh.add(bLines);
+          pAnchor.add(pMesh);
+          xrScene.add(pAnchor);
+
+          xr8State.photoAnchor = pAnchor;
+          xr8State.photoMesh = pMesh;
+          xr8State.photoMat = pMat;
+          xr8State.borderMat = bMat;
+          xr8State.placed = false;
+
+          updatePhotoTransform();
+
+          XR8.XrController.updateCameraProjectionMatrix({
+            origin: { x: 0, y: 1.2, z: 0 },
+            facing: { w: 1, x: 0, y: 0, z: 0 },
+          });
+        },
+        onUpdate: () => {
+          if (!xr8State.reticle) return;
+          if (state.isLocked) {
+            xr8State.reticle.visible = false;
+            return;
+          }
+
+          const { camera: xrCam } = XR8.Threejs.xrScene();
+          let hitPos = null;
+
+          // Try 8th Wall surface/feature hitTest first
+          if (typeof XR8.XrController.hitTest === 'function') {
+            const hits = XR8.XrController.hitTest(0.5, 0.5, ['FEATURE_SURFACE', 'FEATURE_POINT']);
+            if (hits && hits.length > 0 && hits[0].position) {
+              hitPos = hits[0].position;
+            }
+          }
+
+          // Fallback to raycasting onto SLAM-estimated y = 0 surface plane
+          if (!hitPos) {
+            slamRaycaster.setFromCamera(slamCenterNDC, xrCam);
+            if (slamRaycaster.ray.intersectPlane(slamGroundPlane, slamHitTarget)) {
+              if (slamHitTarget.distanceTo(xrCam.position) < 6.0) {
+                hitPos = slamHitTarget;
+              }
+            }
+          }
+
+          if (hitPos) {
+            xr8State.reticle.visible = true;
+            xr8State.reticle.position.set(hitPos.x, hitPos.y, hitPos.z);
+          } else {
+            xr8State.reticle.visible = false;
+          }
+        },
+      };
+    }
+
+    xr8Canvas.addEventListener('click', () => {
+      if (state.isSlamAR && !state.isLocked) {
+        placePhotoInSlamAR();
+      }
+    });
+
+    async function startSlamAR() {
+      btnAr.textContent = 'Loading AR...';
+      try {
+        const xr8 = await waitForXR8();
+        if (typeof xr8.loadChunk === 'function') {
+          await xr8.loadChunk('slam');
+        }
+
+        // Stop non-AR camera stream if active
+        if (mediaStream) {
+          mediaStream.getTracks().forEach(t => t.stop());
+          mediaStream = null;
+          videoEl.style.display = 'none';
+          state.cameraBgActive = false;
+        }
+
+        xr8Canvas.width = window.innerWidth;
+        xr8Canvas.height = window.innerHeight;
+        xr8Canvas.style.display = 'block';
+        container.style.display = 'none';
+
+        xr8.XrController.configure({ disableWorldTracking: false });
+        xr8.addCameraPipelineModules([
+          xr8.GlTextureRenderer.pipelineModule(),
+          xr8.Threejs.pipelineModule(),
+          xr8.XrController.pipelineModule(),
+          initSlamPipelineModule(),
+        ]);
+
+        xr8.run({
+          canvas: xr8Canvas,
+          allowedDevices: xr8.XrConfig.device().ANY,
+        });
+
+        state.isSlamAR = true;
+        state.isAR = false;
+        state.isAnchorAR = false;
+        state.isLocked = false;
+        btnLock.textContent = '🔓 Unlocked';
+        btnLock.classList.remove('btn-locked');
+
+        statusDot.classList.add('ar-active');
+        modeLabel.textContent = '8th Wall SLAM AR';
+        btnAr.textContent = 'Exit AR';
+        btnAr.classList.remove('btn-primary');
+        btnPlace.textContent = '📍 Place Here';
+        btnPlace.style.display = 'inline-flex';
+        btnCameraBg.style.display = 'none';
+        distanceRow.style.display = 'none';
+
+        showHint('Move phone slightly over the plain surface, then tap "Place Here" or tap screen.', 6000);
+      } catch (err) {
+        // Fallback to 4-point visual anchor AR if 8th Wall fails to load
+        await startAnchorAR();
+      }
+    }
+
+    function stopSlamAR() {
+      if (window.XR8) {
+        try {
+          XR8.stop();
+          XR8.clearCameraPipelineModules();
+        } catch {}
+      }
+      xr8Canvas.style.display = 'none';
+      container.style.display = 'block';
+
+      xr8State.photoAnchor = null;
+      xr8State.photoMesh = null;
+      xr8State.photoMat = null;
+      xr8State.borderMat = null;
+      xr8State.reticle = null;
+      xr8State.placed = false;
+
+      state.isSlamAR = false;
+      state.isLocked = false;
+      btnLock.textContent = '🔓 Unlocked';
+      btnLock.classList.remove('btn-locked');
+
+      statusDot.classList.remove('ar-active');
+      modeLabel.textContent = '3D Workbench';
+      btnAr.textContent = 'Start AR';
+      btnAr.classList.add('btn-primary');
+      btnPlace.style.display = 'none';
+      btnCameraBg.style.display = 'inline-flex';
+    }
+
     btnPlace.addEventListener('click', () => {
       if (state.isLocked) return;
       if (state.isAR) {
         placePhotoAtReticle(null);
+      } else if (state.isSlamAR) {
+        placePhotoInSlamAR();
       } else if (state.isAnchorAR) {
         resetAnchorPoints();
         showHint('Anchor box reset. Drag corners 1–4 onto your cardboard marks.');
@@ -1554,8 +1812,8 @@
     async function startAR() {
       const hasWebXR = 'xr' in navigator && await navigator.xr.isSessionSupported('immersive-ar').catch(() => false);
       if (!hasWebXR) {
-        // Automatic fallback to 4-Point Visual Anchor Lines + Camera AR
-        await startAnchorAR();
+        // Use 8th Wall Visual-Inertial SLAM for plain-surface AR on iOS & Android
+        await startSlamAR();
         return;
       }
 
@@ -1604,8 +1862,8 @@
 
         showHint('Point phone at your cardboard to scan, then tap "Place Here" or tap the screen.', 5000);
       } catch (err) {
-        // Fallback to Visual Anchor AR if WebXR session fails to start
-        await startAnchorAR();
+        // Fallback to 8th Wall SLAM AR if WebXR session fails to start
+        await startSlamAR();
       }
     }
 
@@ -1639,6 +1897,8 @@
     btnAr.addEventListener('click', () => {
       if (xrSession) {
         xrSession.end();
+      } else if (state.isSlamAR) {
+        stopSlamAR();
       } else if (state.isAnchorAR) {
         stopAnchorAR();
       } else {
